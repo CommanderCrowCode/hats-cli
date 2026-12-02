@@ -1,44 +1,56 @@
 # Hats
 
-Switch between coding-agent accounts on one machine. Run Claude Code, Codex, and Kimi Code CLI with separate account directories, add Microsoft Foundry accounts, and share selected skills and configuration across accounts. Hats also manages OpenCode configuration profiles.
+**Keep work and personal coding accounts signed in side by side.**
+
+Give each Claude Code, Codex, or Kimi Code CLI login a name. Run `hats swap work` in one terminal and `hats swap personal` in another. Choose which account you're using before you send a prompt, and keep each account's login and sessions in its own directory.
+
+[Quick start](#quick-start) · [Microsoft Foundry](#microsoft-foundry) · [Commands](#working-with-accounts)
+
+[![Linux and macOS CI](https://github.com/CommanderCrowCode/hats-cli/actions/workflows/smoke.yml/badge.svg?branch=main)](https://github.com/CommanderCrowCode/hats-cli/actions/workflows/smoke.yml)
+
+<p align="center">
+  <img src="assets/hats-add.png" width="760" alt="Hats account setup on the Codex authentication screen. Searching for azure filters the sign-in methods to Microsoft Foundry with Microsoft Entra ID.">
+</p>
 
 ## Quick start
 
-Install Bash and Python 3 on Linux or macOS. Install the CLI you want to use and make sure its command is on `PATH`.
-
-| CLI | Executable | Account state |
-| --- | --- | --- |
-| Claude Code | `claude` | `CLAUDE_CONFIG_DIR` for local account configuration and supported credential files |
-| Codex | `codex` | `CODEX_HOME` with file-backed credentials |
-| Kimi Code CLI | `kimi` | `KIMI_CODE_HOME` with account-specific login and configuration. Hats calls this provider `kimi-cli`. |
-| OpenCode | `opencode` | `OPENCODE_CONFIG_DIR` for configuration profiles. Sign-in uses OpenCode's native credential store. |
-
-From a checkout of this repository, run:
+On macOS or Linux, you'll need Bash, Python 3, and at least one [supported CLI](#supported-clis) on your `PATH`.
 
 ```bash
+git clone https://github.com/CommanderCrowCode/hats-cli.git
+cd hats-cli
 ./install.sh
 export PATH="$HOME/.local/bin:$PATH"
 hats add
 ```
 
-The installer copies the command to `~/.local/bin/`. Pass an install directory as the first argument to use a different location. Add the `PATH` line to your shell startup file if needed.
-
-In the setup menu, type to filter the harnesses and sign-in methods. Use the arrow keys to move, Enter to select, and Esc to go back. Review the account details to begin sign-in. Guided setup creates the required Hats directories and keeps existing standalone CLI homes in place.
-
-Give each account a distinct name. For an account named `work`:
+Type to filter the CLI and sign-in menus. Use ↑ and ↓ to move, Enter to select, and Esc to go back. Name the account `work` and complete sign-in. Run `hats add` again for a `personal` account.
 
 ```bash
 hats list
 hats swap work
 ```
 
-Use `hats add work` to start with the name filled in, or `hats codex add` to start with Codex selected. For OpenCode, the menu creates a profile. OpenCode handles provider sign-in when you launch it.
+Run `hats swap personal` in a second terminal to keep both sessions open. Setup creates Hats account directories alongside your existing standalone CLI homes. Use `hats add work` to prefill an account name, or `hats codex add` to preselect Codex.
+
+The installer defaults to `~/.local/bin`. Pass an install directory to `install.sh` to change it. Add the `PATH` line to your shell startup file if needed.
+
+## Supported CLIs
+
+| CLI | Sign-in methods in Hats |
+| --- | --- |
+| **Claude Code** (`claude`) | Claude account or Microsoft Foundry |
+| **Codex** (`codex`) | ChatGPT in the browser or by device code, OpenAI API key, or Microsoft Foundry |
+| **Kimi Code CLI** (`kimi`) | Kimi account by device code or Microsoft Foundry |
+| **OpenCode** (`opencode`) | Create a configuration profile in Hats. Sign in through OpenCode's own credential store. |
+
+Hats uses `CLAUDE_CONFIG_DIR`, `CODEX_HOME` with file-backed credentials, and `KIMI_CODE_HOME` to launch accounts. [Share selected settings and skills](#shared-configuration) across accounts when useful, and keep account-specific settings like MCP configurations separate when needed. Hats manages CLI accounts within one OS user's home. [Security model](SECURITY.md)
 
 ## Microsoft Foundry
 
-Claude Code, Codex, and Kimi Code CLI can use Microsoft Entra ID to access Microsoft Foundry deployments. Install the Azure CLI (`az`), use a current version of your coding CLI, and sign in with an identity that can invoke your deployment.
+Use your organization's Microsoft Foundry deployment with Claude Code, Codex, or Kimi Code CLI. Each Hats account uses its own Azure CLI session. Sign in through Microsoft Entra ID without creating a model API key.
 
-Run `hats add`, select the harness, and type `azure` to find **Microsoft Foundry**. Enter the resource name or paste its Azure endpoint URL. Use the **deployment name** from the Foundry portal. Choose browser or device-code sign-in. The tenant field is optional.
+Install the Azure CLI (`az`) and a current version of your coding CLI. Use an identity that can invoke the deployment. Then run `hats add`, select your CLI, and type `azure` to find **Microsoft Foundry**. Enter the resource name or Azure endpoint URL and the **deployment name** from the Foundry portal. Choose browser or device-code sign-in. The tenant field is optional.
 
 For explicit setup, initialize the Hats provider once, then add the account:
 
@@ -51,7 +63,7 @@ hats swap azure-codex
 
 For Claude Code or Kimi Code CLI, use the `claude` or `kimi-cli` provider. Claude Code uses the Anthropic Messages API, Codex uses the Responses API, and Kimi Code CLI uses the Chat Completions API. Select a deployment that supports the harness's API. Claude Code maps its model aliases to the configured deployment.
 
-Add `--tenant <tenant-id>` to choose a tenant or `--use-device-code` to sign in using a browser on another machine. Hats stores each account's Azure CLI session in its account directory. `verify` checks whether Azure can issue a token. The first model request also checks deployment access.
+Add `--tenant <tenant-id>` to choose a tenant or `--use-device-code` to sign in using a browser on another machine. `verify` checks whether Azure can issue a token. The first model request also checks deployment access.
 
 Launch Foundry accounts through `hats swap` or a function generated by `hats shell-init` to load the account settings. Claude Code and Kimi Code CLI use the token issued at launch. If it expires, relaunch with `hats swap <name> -- --continue` to resume. Run `hats <provider> add <name>` to sign in again.
 

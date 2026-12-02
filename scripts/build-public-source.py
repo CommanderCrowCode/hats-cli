@@ -24,6 +24,7 @@ FILES = (
     "README.md",
     "RELEASING.md",
     "SECURITY.md",
+    "assets/hats-add.png",
     "hats",
     "install.sh",
     "requirements-dev.txt",
