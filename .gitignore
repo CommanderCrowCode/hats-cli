@@ -1,0 +1,59 @@
+# Credentials (never commit these)
+.credentials*
+.oauth-token
+.azure/
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.tar
+*.tar.gz
+*.json
+
+# Exceptions — provider-rules lint data for AGENTS.md mirror tooling
+!docs/provider-rules/*.json
+# Exceptions — rotation event schema (source, not credentials)
+!rotation/events.schema.json
+# Exceptions — pinned codex app-server JSON schemas (cursus.codex.schema_drift
+# doctor fence diff-target; MSH-647 F-3b). Operator regenerates via
+# `hats codex pin-schema` and commits manually.
+!share/codex/*.json
+
+# Claude Code session scratch — per-workdir, not source
+.claude/
+# Cycle state: ignore everything in .cycle/ except LEARNINGS.md and .gitignore
+.cycle/*
+!.cycle/LEARNINGS.md
+!.cycle/.gitignore
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.py[cod]
+
+# Operator workspace — local-only experiments, upstream forks, scratch
+# (e.g. contrib/goal_kimi_agent/codex-upstream/ ~500MB upstream clone).
+# Per mesh-hygiene-checklist §1.3, `contrib/` is operator-staging and
+# should never be committed wholesale. Add explicit exceptions below
+# if a specific file under contrib/ becomes a tracked artifact.
+contrib/
+
+# QA reports (per CLAUDE.md §1 QA workflow — local snapshots only)
+.qa-reports/
+
+# Generated source archives
+dist/
