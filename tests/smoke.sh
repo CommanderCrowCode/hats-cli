@@ -4589,24 +4589,32 @@ test_kimi_cli_sessions_counts_live_processes() {
   local guard_ok=0
   [ "$guard_rc" -ne 0 ] && echo "$guard_out" | grep -q "only supported for hats kimi-cli" && guard_ok=1
 
-  # Positive count: run a binary whose comm is 'kimi-code' with KIMI_CODE_HOME
+  # Positive count: run a process named 'kimi-code' with KIMI_CODE_HOME
   # pointed at the sandbox account dir, and confirm it is counted. /proc-only
   # (Linux); on hosts without procfs the command reports zero and we skip the
   # live-count assertion (structure + guard still gate).
   local live_ok=1
-  if [ -d /proc ] && command -v sleep >/dev/null 2>&1; then
+  if [ -e /proc/self/comm ]; then
     live_ok=0
-    local stub_bin="$SANDBOX_ROOT/kimi-code-stub"
-    mkdir -p "$stub_bin"
-    cp "$(command -v sleep)" "$stub_bin/kimi-code"
-    KIMI_CODE_HOME="$acct_dir" "$stub_bin/kimi-code" 30 &
+    local stub="$SANDBOX_ROOT/kimi-code-stub.py"
+    cat > "$stub" <<'EOF'
+import time
+
+with open("/proc/self/comm", "w") as comm:
+    comm.write("kimi-code")
+time.sleep(30)
+EOF
+    KIMI_CODE_HOME="$acct_dir" python3 "$stub" &
     local live_pid=$!
-    KIMI_CODE_HOME="$SANDBOX_ROOT/not-an-account" "$stub_bin/kimi-code" 30 &
+    KIMI_CODE_HOME="$SANDBOX_ROOT/not-an-account" python3 "$stub" &
     local other_pid=$!
-    # Let the kernel populate /proc/<pid>/{comm,environ}.
+    # Wait until both fixtures have set their process names.
     local tries=0
     while [ "$tries" -lt 20 ]; do
-      [ "$(cat "/proc/$live_pid/comm" 2>/dev/null)" = "kimi-code" ] && break
+      if [ "$(cat "/proc/$live_pid/comm" 2>/dev/null)" = "kimi-code" ] &&
+         [ "$(cat "/proc/$other_pid/comm" 2>/dev/null)" = "kimi-code" ]; then
+        break
+      fi
       tries=$((tries + 1)); sleep 0.1
     done
     local live_json
@@ -4616,7 +4624,7 @@ test_kimi_cli_sessions_counts_live_processes() {
       && live_ok=1
     kill "$live_pid" "$other_pid" 2>/dev/null || true
     wait "$live_pid" "$other_pid" 2>/dev/null || true
-    rm -rf "$stub_bin"
+    rm -f "$stub"
     if [ "$live_ok" -ne 1 ]; then printf 'live_json:\n%s\n' "$live_json" >&2; fi
   fi
 

@@ -6605,7 +6605,7 @@ CODEXFN
 unalias -- ${fn_name} 2>/dev/null || true
 function ${fn_name} {
   local _permission_args=(${_kimi_extra_args})
-  local _continue_permission_args=("\${_permission_args[@]}")
+  local _continue_permission_args=(\${_permission_args[@]+"\${_permission_args[@]}"})
   local _permission_arg
   for _permission_arg in "\$@"; do
     case "\$_permission_arg" in
@@ -6629,14 +6629,14 @@ function ${fn_name} {
   (
     unset $(_hats_scrub_vars kimi-cli)
     KIMI_CODE_HOME="$acct_dir" \\
-      $RUNTIME_COMMAND "\${_permission_args[@]}" "\$@"
+      $RUNTIME_COMMAND \${_permission_args[@]+"\${_permission_args[@]}"} "\$@"
   )
   local _rc=\$?
   if [ "\$_rc" -eq 0 ] && [ "\$_has_prompt" -eq 1 ]; then
     (
       unset $(_hats_scrub_vars kimi-cli)
       KIMI_CODE_HOME="$acct_dir" \\
-        $RUNTIME_COMMAND "\${_continue_permission_args[@]}" -C
+        $RUNTIME_COMMAND \${_continue_permission_args[@]+"\${_continue_permission_args[@]}"} -C
     )
     _rc=\$?
   fi
