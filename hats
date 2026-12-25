@@ -10656,13 +10656,22 @@ _refresh_token_kimi() {
       health_url="${HATS_KIMI_BASE_URL%/}/v1/models"
     fi
   fi
-  python3 - "$health_url" "$key" <<'PYEOF'
+  # The key goes to the probe in the environment, never in argv.
+  # argv is recorded by auditd (EXECVE) and /proc/PID/cmdline is readable by
+  # every local user while the probe runs; /proc/PID/environ is owner-only.
+  # This probe runs on every 3-hourly `hats cron`. A prefix assignment on an
+  # external command sets that command's environment only, never argv.
+  HATS_KIMI_PROBE_KEY="$key" python3 - "$health_url" <<'PYEOF'
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
-url, key = sys.argv[1:3]
+url = sys.argv[1]
+key = os.environ.pop("HATS_KIMI_PROBE_KEY", "")
+if not key:
+    raise SystemExit("kimi health: no key in HATS_KIMI_PROBE_KEY")
 req = urllib.request.Request(
     url,
     headers={
