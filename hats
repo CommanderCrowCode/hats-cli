@@ -13555,9 +13555,12 @@ _kimi_doctor_apikey_approved_claude() {
     || { echo "  WARN python3 missing — skipping apikey-approved check"; return 0; }
   local suffix="${key: -20}"
   local verdict
-  verdict=$(python3 - "$_flag_file" "$suffix" <<'PY' 2>/dev/null
-import json, sys
-path, suffix = sys.argv[1], sys.argv[2]
+  # The suffix reaches python3 in its environment, never in its arguments,
+  # which any local user can read while the process runs.
+  verdict=$(HATS_KIMI_KEY_SUFFIX="$suffix" python3 - "$_flag_file" <<'PY' 2>/dev/null
+import json, os, sys
+path = sys.argv[1]
+suffix = os.environ.pop("HATS_KIMI_KEY_SUFFIX", "")
 try:
     d = json.load(open(path))
 except Exception:
