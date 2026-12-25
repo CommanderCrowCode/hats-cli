@@ -2061,6 +2061,119 @@ EOF
   fi
 }
 
+test_kimi_health_probe_no_argv_key_leak() {
+  # Regression fence: _refresh_token_kimi ran
+  # `python3 - "$health_url" "$key"`, so the Kimi API key sat in argv (auditd
+  # EXECVE, /proc/PID/cmdline) on every 3-hourly `hats cron`. Wrap python3 on
+  # PATH to log every argv, serve a health endpoint that accepts only the
+  # sentinel key, and assert the probe still validates while no python3 argv
+  # carries the key.
+  local fake_env="$SANDBOX_ROOT/.infisical-probe-fence.env"
+  cat > "$fake_env" <<'EOF'
+INFISICAL_UNIVERSAL_AUTH_CLIENT_ID=smoke-probe-fence-id
+INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET=smoke-probe-fence-secret
+EOF
+
+  local stub_bin="$SANDBOX_ROOT/kimi-probe-fence-bin"
+  mkdir -p "$stub_bin"
+  local argv_log="$SANDBOX_ROOT/kimi-probe-fence-argv.log"
+  rm -f "$argv_log"
+  cat > "$stub_bin/infisical" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "login --method=universal-auth") echo "token-probe-fence"; exit 0 ;;
+  "secrets get") echo "sk-kimi-argv-fence-probe"; exit 0 ;;
+esac
+exit 1
+EOF
+  chmod +x "$stub_bin/infisical"
+  local real_py
+  real_py=$(command -v python3)
+  cat > "$stub_bin/python3" <<EOF
+#!/usr/bin/env bash
+{ printf 'ARGV:'; printf ' %s' "\$@"; printf '\n'; } >> "$argv_log"
+exec "$real_py" "\$@"
+EOF
+  chmod +x "$stub_bin/python3"
+
+  local port_file="$SANDBOX_ROOT/kimi-probe-fence-port"
+  local server_log="$SANDBOX_ROOT/kimi-probe-fence-server.err"
+  rm -f "$port_file" "$server_log"
+  python3 - "$port_file" <<'PY' 2>"$server_log" &
+import json
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import socketserver
+
+class _NoFqdnHTTPServer(HTTPServer):
+    # Skip the blocking reverse-DNS lookup in server_bind (see
+    # test_kimi_refresh_validates_api_key).
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+port_file = sys.argv[1]
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if (self.headers.get("authorization") != "Bearer sk-kimi-argv-fence-probe"
+                or self.headers.get("x-api-key") != "sk-kimi-argv-fence-probe"):
+            self.send_response(401)
+            self.end_headers()
+            return
+        raw = json.dumps({"data": [{"id": "kimi-smoke"}]}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *_args):
+        pass
+
+server = _NoFqdnHTTPServer(("127.0.0.1", 0), Handler)
+with open(port_file, "w", encoding="utf-8") as f:
+    f.write(str(server.server_port))
+server.handle_request()
+PY
+  local server_pid=$!
+  _await_port_file "$port_file" "$server_pid" || true
+  if [ ! -s "$port_file" ]; then
+    local _diag; _diag=$(_server_diag "$server_pid" "$port_file" "$server_log" "10s")
+    kill "$server_pid" 2>/dev/null || true
+    wait "$server_pid" 2>/dev/null || true
+    rm -rf "$stub_bin"
+    die "kimi probe argv fence server did not start ($_diag)"
+    return
+  fi
+  local health_url
+  health_url="http://127.0.0.1:$(cat "$port_file")/models"
+
+  local init_rc=0 refresh_rc=0 refresh_out
+  HATS_KIMI_ENV_FILE="$fake_env" PATH="$stub_bin:$PATH" "$HATS_SCRIPT" kimi init >/dev/null 2>&1 || init_rc=$?
+  refresh_out=$(HATS_KIMI_ENV_FILE="$fake_env" HATS_KIMI_HEALTH_URL="$health_url" PATH="$stub_bin:$PATH" "$HATS_SCRIPT" --json kimi refresh lorrain 2>&1) || refresh_rc=$?
+  kill "$server_pid" 2>/dev/null || true
+  wait "$server_pid" 2>/dev/null || true
+
+  local log_content=""
+  [ -f "$argv_log" ] && log_content=$(cat "$argv_log")
+
+  local saw_python=0 no_key_argv=0 validated=0
+  printf '%s' "$log_content" | grep -q '^ARGV:' && saw_python=1
+  printf '%s' "$log_content" | grep -q 'argv-fence-probe' || no_key_argv=1
+  printf '%s' "$refresh_out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True; assert d["results"][0]["status"] == "validated"' 2>/dev/null && validated=1
+
+  rm -rf "$stub_bin"
+
+  if [ "$init_rc" -eq 0 ] && [ "$refresh_rc" -eq 0 ] && [ "$saw_python" -eq 1 ] \
+     && [ "$no_key_argv" -eq 1 ] && [ "$validated" -eq 1 ]; then
+    ok "kimi health probe gets the API key from the environment, never argv (regression fence)"
+  else
+    printf 'python3 argv lines carrying the sentinel: %s\n' "$(printf '%s' "$log_content" | grep -c 'argv-fence-probe')" >&2
+    die "kimi probe argv fence failed (init_rc=$init_rc refresh_rc=$refresh_rc saw_python=$saw_python no_key_argv=$no_key_argv validated=$validated)"
+  fi
+}
+
 test_swap_scrubs_kimi_env_for_normal_accounts() {
   # A normal Claude swap must not inherit Kimi's endpoint/API-key env from the
   # caller. This catches the "hats swap monet starts with Kimi endpoint" class
@@ -6996,6 +7109,104 @@ run_test test_wrapper_sources_agent_runtime_path
 run_test test_cron_refreshes_codex_via_http
 run_test test_kimi_refresh_validates_api_key
 run_test test_infisical_fetch_no_argv_secret_leak
+run_test test_kimi_health_probe_no_argv_key_leak
+
+# Argument-leak fences for the Kimi doctor. Each test proves two things:
+#   1. no process argument carries the key, and
+#   2. the child that needs the value still received it. The argv logger
+#      writes only "yes" or "no" for that.
+# Every key here is a fake sentinel, and on failure the test prints counts,
+# never log lines. It uses its own HATS_DIR, so it neither reads nor leaves
+# suite state, and infisical is stubbed.
+
+_argvfence_key() { printf 'sk-kimi-argv-fence-%s' "$1"; }
+
+# <stub_bin> <name> <log> <real-binary> [<env-var> <expected-value>]
+_argvfence_wrap() {
+  local stub_bin="$1" name="$2" log="$3" real="$4" var="${5:-}" want="${6:-}"
+  cat > "$stub_bin/$name" <<EOF
+#!/usr/bin/env bash
+{ printf 'ARGV($name):'; printf ' %s' "\$@"; printf '\n'; } >> "$log"
+EOF
+  if [ -n "$var" ]; then
+    cat >> "$stub_bin/$name" <<EOF
+if [ "\${$var:-}" = "$want" ]; then echo "ENV($name): $var=yes" >> "$log"; else echo "ENV($name): $var=no" >> "$log"; fi
+EOF
+  fi
+  cat >> "$stub_bin/$name" <<EOF
+exec "$real" "\$@"
+EOF
+  chmod +x "$stub_bin/$name"
+}
+
+# <file> <fixed-string> -> number of matching lines (0 if the file is absent)
+_argvfence_count() {
+  [ -f "$1" ] || { echo 0; return 0; }
+  grep -cF -- "$2" "$1" || true
+}
+
+test_kimi_doctor_apikey_check_no_argv_key_leak() {
+  # Regression fence: _kimi_doctor_apikey_approved_claude gave python3 the
+  # key's last 20 characters in argv. The doctor's OK line proves python3
+  # still matched the suffix. curl and infisical are stubbed, so the doctor
+  # makes no network call.
+  local root="$SANDBOX_ROOT/kimi-doctor-argv-fence"
+  mkdir -p "$root/bin"
+  local fhd="$root/.hats"
+  mkdir -p "$fhd/claude/lorrain"
+  cp "$HATS_DIR/platform.json" "$fhd/platform.json"
+  local sfx="fenceDoctor000000002" key
+  key=$(_argvfence_key "$sfx")
+  ARGVFENCE_SFX="$sfx" python3 - "$fhd/claude/lorrain/.claude.json" <<'PY'
+import json, os, sys
+d = {
+    "hasCompletedOnboarding": True,
+    "oauthAccount": {"emailAddress": "fence@example.invalid", "accountUuid": "argv-fence"},
+    "customApiKeyResponses": {"approved": [os.environ["ARGVFENCE_SFX"]], "rejected": []},
+}
+json.dump(d, open(sys.argv[1], "w"))
+PY
+  local log="$root/argv.log"; : > "$log"
+  local envf="$root/infisical.env"
+  cat > "$envf" <<'EOF'
+INFISICAL_UNIVERSAL_AUTH_CLIENT_ID=smoke-argv-fence-id
+INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET=smoke-argv-fence-secret
+EOF
+  cat > "$root/bin/infisical" <<EOF
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "login --method=universal-auth") echo "token-argv-fence"; exit 0 ;;
+  "secrets get") echo "$key"; exit 0 ;;
+esac
+exit 1
+EOF
+  chmod +x "$root/bin/infisical"
+  cat > "$root/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '401'
+exit 0
+EOF
+  chmod +x "$root/bin/curl"
+  _argvfence_wrap "$root/bin" python3 "$log" "$(command -v python3)" HATS_KIMI_KEY_SUFFIX "$sfx"
+
+  local out
+  out=$(HATS_DIR="$fhd" HATS_KIMI_ENV_FILE="$envf" PATH="$root/bin:$PATH" \
+    "$HATS_SCRIPT" kimi doctor 2>&1) || true
+
+  local ok_line=0 leaks got out_leaks
+  printf '%s' "$out" | grep -qF 'customApiKeyResponses.approved[] contains current key suffix' && ok_line=1
+  leaks=$(_argvfence_count "$log" "$sfx")
+  got=$(_argvfence_count "$log" 'ENV(python3): HATS_KIMI_KEY_SUFFIX=yes')
+  out_leaks=$(printf '%s\n' "$out" | grep -cF -- "$sfx" || true)
+  rm -rf "$root"
+  if [ "$ok_line" -eq 1 ] && [ "$leaks" -eq 0 ] && [ "$got" -ge 1 ] && [ "$out_leaks" -eq 0 ]; then
+    ok "kimi doctor apikey check gets the key suffix from the environment, never argv (regression fence)"
+  else
+    die "kimi doctor apikey fence failed (approved_ok_line=$ok_line argv_lines_with_key=$leaks child_received_yes=$got output_lines_with_key=$out_leaks)"
+  fi
+}
+
+run_test test_kimi_doctor_apikey_check_no_argv_key_leak
 run_test test_swap_scrubs_kimi_env_for_normal_accounts
 run_test test_foundry_accounts
 run_test test_add_wizard_terminal

@@ -10656,13 +10656,22 @@ _refresh_token_kimi() {
       health_url="${HATS_KIMI_BASE_URL%/}/v1/models"
     fi
   fi
-  python3 - "$health_url" "$key" <<'PYEOF'
+  # The key goes to the probe in the environment, never in argv.
+  # argv is recorded by auditd (EXECVE) and /proc/PID/cmdline is readable by
+  # every local user while the probe runs; /proc/PID/environ is owner-only.
+  # This probe runs on every 3-hourly `hats cron`. A prefix assignment on an
+  # external command sets that command's environment only, never argv.
+  HATS_KIMI_PROBE_KEY="$key" python3 - "$health_url" <<'PYEOF'
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
-url, key = sys.argv[1:3]
+url = sys.argv[1]
+key = os.environ.pop("HATS_KIMI_PROBE_KEY", "")
+if not key:
+    raise SystemExit("kimi health: no key in HATS_KIMI_PROBE_KEY")
 req = urllib.request.Request(
     url,
     headers={
@@ -13546,9 +13555,12 @@ _kimi_doctor_apikey_approved_claude() {
     || { echo "  WARN python3 missing — skipping apikey-approved check"; return 0; }
   local suffix="${key: -20}"
   local verdict
-  verdict=$(python3 - "$_flag_file" "$suffix" <<'PY' 2>/dev/null
-import json, sys
-path, suffix = sys.argv[1], sys.argv[2]
+  # The suffix reaches python3 in its environment, never in its arguments,
+  # which any local user can read while the process runs.
+  verdict=$(HATS_KIMI_KEY_SUFFIX="$suffix" python3 - "$_flag_file" <<'PY' 2>/dev/null
+import json, os, sys
+path = sys.argv[1]
+suffix = os.environ.pop("HATS_KIMI_KEY_SUFFIX", "")
 try:
     d = json.load(open(path))
 except Exception:
